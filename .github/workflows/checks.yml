@@ -28,3 +28,36 @@ jobs:
         with:
           name: screenshots
           path: shots/
+
+      - name: Assemble exact sources, tested builds and evidence
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v1.0.0 ')
+        run: |
+          mkdir bundle payload
+          git archive HEAD | tar -x -C bundle
+          cp -r dist shots bundle/
+          (cd bundle && sha256sum -c build.sha256 && zip -qr ../payload/field-lab-v1.0.0.zip .)
+          (cd payload && sha256sum *.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v1.0.0 ')
+        with:
+          name: publication
+          path: payload/
+          if-no-files-found: error
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v1.0.0 ')
+    needs: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: publication
+      - name: Publish without replacing existing tags or assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create v1.0.0 --target "$GITHUB_SHA" --title "Field Lab v1.0.0" --notes "Tested offline HTML, sources, evidence and screenshots. Unzip and open dist/field-lab/index.html. No physical measurements or native CST result." field-lab-v1.0.0.zip SHA256SUMS
