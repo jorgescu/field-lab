@@ -10,10 +10,10 @@ function start(i){
   tabs(names,i,start)
   $('modeLabel').textContent=i===4?'Recorded · Meep 1.25':'Browser · Yee FDTD'
   if(i===4)return square()
-  baseline=cases[[2,0,3,3][i]]
+  baseline={sigma:0,...cases[[2,0,3,3][i]]}
   const fields={eps:'Relative ε',mu:'Relative μ',A:'Amplitude · V/m',S:'CFL · v Δt/Δx',
     ...(i<2?{f:'Carrier · MHz',x:'Launch · m'}:{mode:'Mode m'}),
-    ...(i<3?{cells:'Cells'}:{})}
+    ...(i<3?{cells:'Cells'}:{}),...(i===0?{sigma:'Conductivity · S/m'}:{})}
   $('view').innerHTML='<div class="layout"><section id="plot" class="panel"></section><form class="panel pad" id="params" novalidate><div class="tag pink">Counterfactual Lab</div><h3>'+(i===1?'Transmitted medium':'Uniform medium')+'</h3><div class="controls">'+Object.entries(fields).map(([k,v])=>
     '<label>'+v+'<input required id="v'+k+'" type="number" step="any" value="'+baseline[k]+'"></label>').join('')+
     '<label>End walls<select id="wall">'+(i<2?'<option>Mur</option>':'')+'<option>PEC</option></select></label></div>'+
@@ -31,17 +31,58 @@ function start(i){
     try{
       Field.validate(p)
       const timestamp=new Date().toISOString()
-      const result=i===3?{...Field.sweep(p,limits),p}:Field.run(p,limits,true)
+      const conductive=i===0&&p.sigma>0
+      const result=conductive?Field.run(p,limits,true):i===3?{...Field.sweep(p,limits),p}:Field.run(p,limits,true)
+      if(conductive){result.checks=[];result.conductive=conductivity(p,result)}
       started=timestamp;current=result
       $('error').textContent=(result.warnings||[]).join(' ')
       const fixed=db.schneider.observations[[2,0,3,3][i]]
-      const v=i===3?[fixed.sweep.rows.at(-1).relative,result.rows.at(-1).relative]:[fixed.checks[0].observed,result.checks[0].observed]
-      $('compare').textContent='Against recorded baseline · '+changes(diff(p,baseline))+'. '+['Speed','Re Γ','MHz','Normalized RMS'][i]+' '+v.map(x=>num(x,6)).join(' → ')+'.'
+      if(conductive){
+        const a=result.conductive
+        $('compare').textContent='Conductive medium · σ '+num(p.sigma,4)+' S/m · α '+num(a.alpha,4)+' vs '+num(a.an.alpha,4)+' Np/m (SI) · lossless diagnostics disabled.'
+      }else{
+        const v=i===3?[fixed.sweep.rows.at(-1).relative,result.rows.at(-1).relative]:[fixed.checks[0].observed,result.checks[0].observed]
+        $('compare').textContent='Against recorded baseline · '+changes(diff(p,baseline))+'. '+['Speed','Re Γ','MHz','Normalized RMS'][i]+' '+v.map(x=>num(x,6)).join(' → ')+'.'
+      }
       if(i===3)sweep();else viewport()
       report()
     }catch(e){$('error').textContent=e.message+' Previous result retained.'}
   }
   calculate()
+}
+const siGamma=(fMHz,eps,mu,sigma)=>{
+  // Independent SI analytics: Gamma = sqrt(j w mu (sigma + j w eps)) = alpha + j beta.
+  // Constants are SI and independent of the solver's ns-scaled ones.
+  const E0=8.8541878188e-12,M0=1.25663706127e-6
+  const w=2*Math.PI*fMHz*1e6,e=E0*eps,m=M0*mu,re=-w*w*m*e,im=w*m*sigma,mag=Math.hypot(re,im)
+  const alpha=Math.sqrt((mag+re)/2),beta=Math.sqrt((mag-re)/2)
+  return {alpha,beta,delta:1/alpha,vph:w/beta/1e9,p:sigma/(w*e)}
+}
+function conductivity(p,lossy){
+  // Lossless vs conductive comparison: matched sigma = 0 reference on the same grid.
+  const ref=Field.run({...p,sigma:0},limits,true)
+  const dx=lossy.data.dx,v=lossy.data.materialSpeed
+  const tWall=(Math.min(p.x,10-p.x)-1.2)/v // first wall return excluded from the window
+  const U=f=>f.E.reduce((a,b)=>a+b*b,0)*dx
+  const pts=lossy.frames.map((f,j)=>({f,r:ref.frames[j]})).filter(s=>s.f.t>0.5&&s.f.t<tWall)
+  if(pts.length<4)throw Error('Measurement window too short for the attenuation fit. Move the launch point or lower the loss.')
+  const ts=pts.map(s=>s.f.t),N=ts.length,sx=ts.reduce((a,b)=>a+b,0),sxx=ts.reduce((a,b)=>a+b*b,0)
+  const slope=y=>{const sy=y.reduce((a,b)=>a+b,0),sxy=ts.reduce((a,b,i)=>a+b*y[i],0);return (N*sxy-sx*sy)/(N*sxx-sx*sx)}
+  const vg=slope(pts.map(s=>Field.centroid(s.f.E,dx))) // E^2 centroid speed of the packet
+  // Reject the fit if attenuation overwhelms packet transport.
+  if(!(vg>=0.9*v))throw Error('Attenuation fit requires a translating packet: the measured transport speed '+num(vg,4)+' m/ns has fallen below 90% of the material speed '+num(v,4)+' m/ns. At this conductivity the pulse is attenuation-dominated before the first wall return. Lower sigma or move the launch point toward mid-domain, then rerun.')
+  const alpha=-slope(pts.map(s=>Math.log(U(s.f)/U(s.r))))/(2*vg) // d ln(U/U_ref)/dt = -2 alpha v_g
+  if(!(alpha>0&&Number.isFinite(alpha)))throw Error('Attenuation fit produced a non-positive or non-finite coefficient. Lower sigma and rerun.')
+  // Numerical carrier beta: log-spectrum parabola vertex of the mid-window profile
+  // (Gaussian packet => parabolic log-spectrum; unbiased, unlike local 3-point estimators).
+  const mid=pts[Math.floor(pts.length/2)].f.E,n=mid.length,X=[]
+  for(let b=1;b<=n/2;b++){let re=0,im=0;for(let i=0;i<n;i++){const a=-2*Math.PI*b*i/n;re+=mid[i]*Math.cos(a);im+=mid[i]*Math.sin(a)}X.push(Math.hypot(re,im))}
+  const span=n*(10/p.cells),g0=Math.round(2*Math.PI*(p.f/1000)*Math.sqrt(p.eps*p.mu)/Field.c*span/(2*Math.PI))-1
+  let m0=g0;for(let j=Math.max(1,g0-4);j<=Math.min(X.length-3,g0+4);j++)if(X[j]>X[m0])m0=j
+  const y=j=>Math.log(X[j]),vx=0.5*(y(m0-1)-y(m0+1))/(y(m0-1)-2*y(m0)+y(m0+1))
+  const betaNum=2*Math.PI*(m0+vx+1)/span,vphNum=p.f/1000*span/(m0+vx+1)
+  return {alpha,delta:1/alpha,vg,vphNum,betaNum,an:siGamma(p.f,p.eps,p.mu,p.sigma),tWall,v,
+    series:pts.map(s=>({t:s.f.t,ratio:U(s.f)/U(s.r)}))}
 }
 function viewport(){
   const {frames,p,data}=current,count=frames.length
@@ -142,24 +183,33 @@ function sweep(){
 const equations=['v = c / √(εᵣ μᵣ)   ·   λ = v / f','Γ = (Z₂ − Z₁) / (Z₁ + Z₂)   ·   τ = 1 + Γ','fₘ = m v / (2 L)   ·   E ∝ sin(m π x/L)','p = log₂(eₙ / e₂ₙ)']
 const claims=['A resolved traveling packet moves near the continuum speed.','The first reflection follows the impedance contrast.','A PEC mode oscillates near its continuum frequency.','The smooth cavity field converges at approximately second order.']
 function report(){
-  const {data:d,p,checks,rows,frames}=current,i=selected,standing=i>=2
-  const t=i===3?'Finest pair order in [1.85, 2.15]. Normalization uses the initial RMS. Orders below the 10⁻¹² error floor are undefined. Special phases can cancel the leading error. Timing includes setup and measurement.':i===1?
+  const {data:d,p,checks,rows,frames,conductive:c}=current,i=selected,standing=i>=2
+  const t=c?'Attenuation from the energy ratio against a matched σ = 0 reference run before the first wall return; β from the log-spectrum vertex of one mid-window profile. Grid dispersion, the finite window and centroid bias limit both. The conductive scheme shifts the numerical carrier slightly more than the lossless one.':i===3?'Finest pair order in [1.85, 2.15]. Normalization uses the initial RMS. Orders below the 10⁻¹² error floor are undefined. Special phases can cancel the leading error. Timing includes setup and measurement.':i===1?
     'Complex electric amplitudes at the carrier. R = |Γ|², T = |τ|² Z₁/Z₂. A continuum flux residual on a discrete grid is not physical gain. Grid checks require equal μ.':
     i===0?'E² centroid before wall return. Small backward components and pulse dispersion can shift the estimate.':
     'Downward zero crossings at the first antinode. This free oscillation has no continuous drive. Nodes every '+num(10/p.mode)+' m, antinodes halfway between.'
-  const details=rows?'Common time '+num(rows[0].t)+' ns. Four independent PEC meshes.':
+  const details=(c?'Conductive medium · σ '+num(p.sigma,6)+' S/m · measurement window t < '+num(c.tWall,2)+' ns, first wall return excluded.<br>':'')+(rows?'Common time '+num(rows[0].t)+' ns. Four independent PEC meshes.':
     'Δx '+num(d.dx)+' m · Δt '+num(d.dt)+' ns · CFL '+p.S+' · '+num(d.ppw,1)+' cells / shortest λ · '+num(current.ms,1)+' ms including samples.<br>'+
     'Medium v '+num(d.materialSpeed)+' m/ns · λ '+num(d.ppw*d.dx)+' m · Z '+num(d.materialImpedance,2)+' Ω. '+(i===1?'Incident v '+Field.c+' m/ns · Z₀ '+num(Field.Z,2)+' Ω. R '+num(d.R)+' · T '+num(d.T)+'. ':'')+
-    'E² centroid <span id="pos"></span>.<br>Lines join samples. H and E × H use face and half-step averaging. Map colors clip at ±A. +1 advances one stored sample. Click either plot to probe.'
+    'E² centroid <span id="pos"></span>.<br>Lines join samples. H and E × H use face and half-step averaging. Map colors clip at ±A. +1 advances one stored sample. Click either plot to probe.')
   $('report').innerHTML='<div class="bar"><h3>Verification</h3><div class="row">'+(rows?'':'<button id="csv">Field CSV</button>')+'<button id="save">Export run ↓</button></div></div><p>'+details+'</p>'+
-    (checks?matrix(checks):'')+'<p>'+t+'</p><details open><summary>Epistemic Lens</summary>'+lens([
+    (c?table(['Quantity','Numerical','Analytical SI','Relative error'],[
+        ['α · Np/m',num(c.alpha,6),num(c.an.alpha,6),num(c.alpha/c.an.alpha-1,4)],
+        ['Skin depth δ · m',num(c.delta,6),num(c.an.delta,6),num(c.delta/c.an.delta-1,4)],
+        ['β · rad/m',num(c.betaNum,6),num(c.an.beta,6),num(c.betaNum/c.an.beta-1,4)],
+        ['Phase speed · m/ns',num(c.vphNum,6),num(c.an.vph,6),num(c.vphNum/c.an.vph-1,4)],
+        ['Group speed · m/ns',num(c.vg,6),num(c.v,6),'—']
+      ])+'<p class="small">Lossless reflection, transmission and cavity diagnostics are not applicable to a conductive medium and are disabled. Analytical values use independent SI constants (ε₀ = 8.8541878188e-12 F/m, μ₀ = 1.25663706127e-6 H/m). The energy ratio is measured against a matched σ = 0 reference run on the same grid.</p>'+
+      '<div class="bar band"><span class="tag">03 / Energy dissipation U(t)/U₀</span><span class="mono small">points measured · solid fit · dashed analytical α</span></div><canvas class="diag" id="diss" aria-label="Energy ratio against the lossless reference"></canvas>':checks?matrix(checks):'')+'<p>'+t+'</p><details open><summary>Epistemic Lens</summary>'+lens([
       claims[i],i===1?refLink(spec.source)+' · mean-node reference for equal μ only':'Original Maxwell control',
-      '1D transverse, linear, lossless, nondispersive. '+(p.boundary==='Mur'?'First-order outgoing Mur walls leave residual reflections.':'PEC enforces zero tangential E at both ends.'),
-      '<span class="formula">'+equations[i]+'</span>',raw('Active specification',p),
+      (c?'1D transverse, linear Ohmic conductor σ = '+num(p.sigma,6)+' S/m, uniform and frequency-independent. ':'1D transverse, linear, lossless, nondispersive. ')+(p.boundary==='Mur'?'First-order outgoing Mur walls leave residual reflections.':'PEC enforces zero tangential E at both ends.'),
+      '<span class="formula">'+(c?'Γ = √(jωμ(σ + jωε)) = α + jβ   ·   δ = 1/α   ·   E ∝ e^{−αx}':equations[i])+'</span>',raw('Active specification',p),
       names[i]+' · '+(standing?'Single sine eigenmode. Carrier and launch position inactive.':'Initial Gaussian carrier. Mode index inactive.'),
-      link('field-lab/yee.js','Yee update and diagnostics'),t,
+      'Yee solver based on '+source.baseRevision.slice(0,8)+
+      ' with conductivity support. Exports identify the executable by SHA-256. '+
+      link('field-lab/yee.js','Historical lossless solver only'),t,
       'Residual outside the listed tolerance, unresolved bandwidth or contamination by wall returns.',
-      'No physical measurements. This model omits lateral structure and material loss.'
+      c?'No physical measurements. This model omits lateral structure; Ohmic loss is included through σ.':'No physical measurements. This model omits lateral structure and material loss.'
     ])+'</details>'+raw('Unrounded diagnostics',d||rows)
   if(i===1){
     const area=document.createElement('section')
@@ -180,6 +230,25 @@ function report(){
     if(frames){const f=frames[frame];obs.profile={n:f.n,t:f.t,E:Array.from(f.E),H:Array.from(f.H)}}
     evidenceExport('field.json',{experiment:names[i],units:spec.model_spec.units,parameters:p},obs,started,(current.ms??rows.reduce((a,b)=>a+b.ms,0))/1000,diff(p,baseline))
   }
+  if(c){
+    dissipation(c)
+    const prev=redraw;redraw=()=>{prev?.();dissipation(c)}
+  }
+}
+function dissipation(c){
+  // U(t)/U_ref(t) points, fitted exp(-2 alpha_num v_g t) and analytical exp(-2 alpha t).
+  const {g,w,h,line,label}=chart('diss')
+  const s=c.series,t0=s[0].t,r0=s[0].ratio,t1=s.at(-1).t
+  const x=t=>64+(w-96)*(t-t0)/(t1-t0),y=r=>h-36-(h-66)*Math.max(0,Math.min(1,r))
+  for(const v of [0,.25,.5,.75,1]){line(64,y(v),w-30,y(v));label(v,56,y(v)+4,dim,'right')}
+  for(const [a,col,dash] of [[c.alpha,pink,[]],[c.an.alpha,blue,[5,4]]]){
+    g.beginPath();g.strokeStyle=col;g.lineWidth=2;g.setLineDash(dash)
+    s.forEach(q=>g.lineTo(x(q.t),y(r0*Math.exp(-2*a*c.vg*(q.t-t0)))))
+    g.stroke();g.setLineDash([])
+  }
+  g.fillStyle=pink
+  s.forEach(q=>{g.beginPath();g.arc(x(q.t),y(q.ratio),3,0,7);g.fill()})
+  label('0',x(t0),h-12);label(num(t1,2)+' ns',x(t1),h-12);label('U/U₀',14,y(1)+4)
 }
 function square(){
   const m=db.square

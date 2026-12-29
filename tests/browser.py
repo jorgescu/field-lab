@@ -53,6 +53,26 @@ def exercise(page,lab,w):
         assert 'CFL' in loc('#error').inner_text()
         for i in (0,2,3,4):
             choose('tabs',i);fits()
+            if i==0:
+                loc('#vsigma').fill('0.005')
+                click('#params .primary')
+                assert 'Skin depth' in loc('#report').inner_text()
+                import hashlib
+                result=export('save')
+                js=loc('script:not([type])').text_content().encode('utf-8')
+                assert result['code']=='sha256:'+hashlib.sha256(js).hexdigest()
+                assert result['source']['baseRevision']=='829beb382162ce9f8610428727e77ab8d2ceba63'
+                assert result['source']['historicalRevision']==json.loads(loc('#archive').text_content())['schneider']['execution']['commit']
+                assert result['source']['status']=='standalone build'
+                assert 'Historical lossless solver only' in loc('#report').inner_text()
+                assert 'not applicable' in loc('#report').inner_text()
+                assert 'Conductive medium' in loc('#compare').inner_text()
+                fits()
+                loc('#vsigma').fill('0.05')
+                click('#params .primary')
+                assert 'translating packet' in loc('#error').inner_text()
+                loc('#vsigma').fill('0')
+                click('#params .primary')
             if i!=4:assert 'Pass' in loc('#view').inner_text()
             if i==3:assert export('save')['observation']['passed']
         snap('-meep')
@@ -99,7 +119,7 @@ with sync_playwright() as p:
     b=p.chromium.launch(executable_path=os.getenv('CHROMIUM'),headless=True)
     print('Chromium',b.version)
     for lab in sys.argv[1:] or ['field-lab','paper-lab']:
-        for w in [1366,768,390,320]:
+        for w in [int(x) for x in os.getenv('WIDTHS','1366,768,390,320').split(',')]:
             page=b.new_page(viewport={'width':w,'height':976 if w>650 else 844},reduced_motion='reduce',offline=True)
             exercise(page,lab,w)
             print(lab,w,'OK')
