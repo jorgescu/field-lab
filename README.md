@@ -17,9 +17,9 @@ sha256sum -c build.sha256
 node -e "console.log(JSON.stringify(require('./evidence/schneider.json').study.model_spec.parameters))" | node field-lab/run.cjs
 ```
 
-Open `dist/field-lab/index.html` directly. For both instruments together, including offline cross-navigation, build from Paper Lab. The numerical code here and the Paper Lab snapshot match by SHA-256. The README under `studies/schneider` describes the full Python pipeline **in Paper Lab**.
+Open `dist/field-lab/index.html` directly. This proposal adds uniform Ohmic loss to **Propagation**. Set **Conductivity** to `0.005` S/m and select **Run experiment** to compare attenuation with the lossless reference. Browser exports identify the executable by SHA-256.
 
-The default benchmark produced Re Γ = −0.330675 against −1/3. The coarse grid gave −0.244769, outside the fixed continuum tolerance. Material loss, transverse geometry in the 1D solver and physical measurements are absent. The virtual loop has no connection to a real controller.
+The CLI replays lossless presets only. The records in `evidence/` retain their original source hashes. The historical interface benchmark produced Re Γ = −0.330675 against −1/3. The coarse grid gave −0.244769, outside the fixed continuum tolerance. The 1D solver omits transverse geometry and physical measurements. The virtual loop has no connection to a real controller.
 
 Read [the numerical method and external solvers](https://github.com/jorgescu/field-lab/blob/main/docs/physics.md) and [the upstream integration matrix](https://github.com/jorgescu/paper-lab/blob/main/docs/upstream.md). Native CST requires a licensed Windows installation and has not run here. Meep is a separate solver with a different model and units.
 
@@ -27,4 +27,4 @@ Original work by Jorge. No outbound license is assigned to the original code. Th
 
 ![Field profile and space–time map](https://jorgescu.github.io/instruments/field-lab/preview.png)
 
-The [release ZIP](https://github.com/jorgescu/field-lab/releases/tag/v1.0.0) includes sources, the standalone page and screenshots. Unzip and open `dist/field-lab/index.html`. For offline navigation to Paper Lab, use the [joint package](https://github.com/jorgescu/paper-lab/releases/tag/v1.0.0).
+The [v1.0.0 release ZIP](https://github.com/jorgescu/field-lab/releases/tag/v1.0.0) includes sources, the standalone page and screenshots. Unzip and open `dist/field-lab/index.html`. The [v1.0.0 joint package](https://github.com/jorgescu/paper-lab/releases/tag/v1.0.0) supports offline navigation between instruments. Both packages predate the conductive solver. Build this checkout to test it.

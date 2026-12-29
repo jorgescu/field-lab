@@ -1,11 +1,11 @@
 // E_y at (i,n), h = Z0 H_z at (i+1/2,n-1/2); lengths in m, times in ns.
 const Field = (() => {
   const c=0.299792458, Z=376.7303134, L=10, pi=Math.PI
-  const base={kind:'interface', cells:1000, S:0.8, eps:4, mu:1, A:1, f:599.584916, x:2, boundary:'Mur', mode:4}
+  const base={kind:'interface', cells:1000, S:0.8, eps:4, mu:1, A:1, f:599.584916, x:2, boundary:'Mur', mode:4, sigma:0}
   function validate(p) {
     if(!p || Object.keys(p).sort().join()!==Object.keys(base).sort().join()) throw Error('Missing or unexpected parameter')
     for(const [key,lo,hi] of [['S',.45,1],['cells',60,1200],['eps',1,9],['mu',1,4],
-          ['A',.01,10],['f',100,900],['x',1.8,3],['mode',2,10]]){
+          ['A',.01,10],['f',100,900],['x',1.8,3],['mode',2,10],['sigma',0,1e9]]){
       if(!Number.isFinite(p[key])||p[key]<lo||p[key]>hi)
         throw Error(key==='S'?'CFL requires vₘₐₓ Δt / Δx ≤ 1. The run budget also requires S ≥ 0.45.':key+' must be between '+lo+' and '+hi)
     }
@@ -17,15 +17,20 @@ const Field = (() => {
     return p
   }
   function grid(p){
-    const {cells:N,eps,mu,S,A,f,x,mode}=validate(p)
+    const {cells:N,eps,mu,S,A,f,x,mode,sigma}=validate(p)
     const jump=p.kind==='interface', standing=p.kind==='cavity', q=Math.sqrt(eps*mu)
-    const dx=L/N, v=c/(jump?1:q), dt=dx*S/v, D=c*dt/dx, z=Math.sqrt(mu/eps)
+    const dx=L/N, v=c/(jump?1:q), dt=dx*S/v, D=c*dt/dx, z=Math.sqrt(mu/eps), lossy=sigma>0
     const E=new Float64Array(N+1), h=new Float64Array(N)
-    const a=E.slice(), b=h.slice()
+    const a=E.slice(), b=h.slice(), d=E.slice(), w=E.slice()
     const k=standing?mode*pi/L:2*pi*f/1000/v
     const pulse=d=>A*Math.exp(-.5*(d/.42)**2)*Math.cos(k*d)
     for(let i=0;i<=N;i++){
-      a[i]=D/(jump&&i<=N/2?(i===N/2?(1+eps)/2:1):eps)
+      const er=jump&&i<=N/2?(i===N/2?(1+eps)/2:1):eps
+      a[i]=D/er
+      // Exact decay of dE/dt = -gamma E over one step. x = gamma*dt = sigma*dt*Z0*c/er with
+      // dt in ns and c in m/ns: eps0 = 1/(Z0 c) is already ns-scaled, so the 1e-9 (ns->s)
+      // and 1e9 (m/ns->m/s) factors cancel and no extra factor may appear. x = 0 handled explicitly.
+      if(lossy){const t=sigma*dt*Z*c/er;d[i]=Math.exp(-t);w[i]=a[i]*(t>0?-Math.expm1(-t)/t:1)}
       E[i]=standing?A*Math.sin(k*i*dx):pulse(i*dx-x)
       if(i===N)break
       b[i]=D/(jump&&i<N/2?1:mu)
@@ -37,7 +42,8 @@ const Field = (() => {
     function step(){
       const e0=E[0],e1=E[1],en=E[N],em=E[N-1]
       for(let i=0;i<N;i++)h[i]-=b[i]*(E[i+1]-E[i])
-      for(let i=1;i<N;i++)E[i]-=a[i]*(h[i]-h[i-1])
+      if(lossy)for(let i=1;i<N;i++)E[i]=d[i]*E[i]-w[i]*(h[i]-h[i-1])
+      else for(let i=1;i<N;i++)E[i]-=a[i]*(h[i]-h[i-1])
       if(p.boundary==='Mur'){
         E[0]=e1+left*(E[1]-e0)
         E[N]=em+right*(E[N-1]-en)

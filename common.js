@@ -2,6 +2,10 @@ const $=id=>document.getElementById(id)
 const db=JSON.parse($('archive').textContent),limits=db.schneider.verification.targets
 const git='https://github.com/jorgescu/jorgescu.github.io/blob/'
 const revision=db.schneider.execution.commit
+// Identify this executable, not the historical recording displayed alongside it.
+const executable=document.currentScript.textContent
+const source={baseRevision:'829beb382162ce9f8610428727e77ab8d2ceba63',
+  historicalRevision:revision,status:'standalone build'}
 const link=(path,label,rev=revision)=>'<a href="'+git+rev+'/science/'+path+'">'+label+' ↗</a>'
 const pretty=v=>JSON.stringify(v,null,2)
 const escapeHTML=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -21,7 +25,9 @@ function save(name,value){
 }
 async function evidenceExport(name,input,observation,started,seconds,diff){
   const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(x)))),i=>i.toString(16).padStart(2,'0')).join('')
-  const payload={schemaVersion:'sep-browser/1',kind:'simulation',code:revision,mode:'local browser',
+  const bytes=new TextEncoder().encode(executable)
+  const code='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),i=>i.toString(16).padStart(2,'0')).join('')
+  const payload={schemaVersion:'sep-browser/1',kind:'simulation',code,source,mode:'local browser',
     started,seconds,engine:navigator.userAgent,seed:null,targets:limits,input,observation,diff,status:'UNEXAMINED'}
   save(name,{...payload,inputHash:await hash(input),payloadHash:await hash(payload)})
 }
